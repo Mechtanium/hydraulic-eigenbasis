@@ -25,3 +25,7 @@ python -m pytest
 ```
 
 A notebook takes one to two minutes on a laptop.
+
+## Licence
+
+The code is available under the [MIT License](LICENSE).
