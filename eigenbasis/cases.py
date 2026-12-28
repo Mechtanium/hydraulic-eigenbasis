@@ -1,6 +1,8 @@
-"""Test cases, namely the faulted section, random permeability fields and displacement fronts."""
+"""Test cases, namely the faulted section, random permeability fields, mobility shapes and displacement fronts."""
 import numpy as np
 from scipy.optimize import brentq
+
+SIGMA = {"sigma = 1.6": 1.6, "sigma = 2.5": 2.5, "sigma = 3.5": 3.5, "layered and faulted": 1.6}
 
 
 def fault_section(x0=0.7, x1=0.725, kb=1e-3, gap=0.0, across=16, n=80, lx=2.0, ly=0.8):
@@ -45,6 +47,39 @@ def random_permeability(seed, sigma):
     kx, ky = np.meshgrid(np.fft.fftfreq(60, 1 / 30), np.fft.fftfreq(30, 1 / 30))
     y = np.fft.ifft2(np.fft.fft2(noise) * np.exp(-2 * (np.pi * 0.18) ** 2 * (kx**2 + ky**2))).real
     return np.exp(sigma * (y - y.mean()) / y.std())
+
+
+def random_section(family, seed, refine=1, strip=1, phi_fault=2e-7):
+    r"""
+    Mesh, permeability and porosity of one field of a ``family`` in ``SIGMA``.
+
+    The elements of the 60 by 30 mesh are cut into ``refine`` by ``refine`` parts with unchanged values.
+    The layered and faulted family multiplies a field with :math:`\sigma = 1.6` by 1, 0.01 and 0.3 in
+    three layers and by :math:`10^{-4}` in the fault, one column of elements at :math:`x = 1.3`. The
+    fault has ``strip`` elements across it and the porosity ``phi_fault``, close to zero for a thin
+    barrier. The porosity of the rock is 0.2.
+    """
+    k, phi, parts = random_permeability(seed, SIGMA[family]), np.full((30, 60), 0.2), np.full(60, refine)
+    if family == "layered and faulted":
+        k *= np.repeat([1, 1e-2, 0.3], 10)[:, None] * np.where(np.arange(60) == 39, 1e-4, 1)
+        phi[:, 39], parts[39] = phi_fault, strip
+    edges = np.linspace(0, 2, 61)
+    x = np.concatenate([*(np.linspace(a, b, n, False) for a, b, n in zip(edges, edges[1:], parts)), [2]])
+    return x, np.linspace(0, 1, 30 * refine + 1), *(np.repeat(np.repeat(part, refine, 0), parts, 1) for part in (k, phi))
+
+
+def mobility_shapes(x, y):
+    r"""
+    The shapes :math:`g` of the mobility :math:`f = 1 + a g` at the element centres, with :math:`|g| \le 1`.
+
+    The first one is the front of Figure 5. The smooth random shape is a field on 60 by 30 elements,
+    so a refined mesh gets the four fronts only.
+    """
+    X, Y = np.meshgrid((x[1:] + x[:-1]) / 2, (y[1:] + y[:-1]) / 2)
+    smooth = np.log(random_permeability(101, 1))
+    shapes = [np.tanh((X - 0.8) / 0.06), np.tanh((X - 0.8) / 0.3), np.tanh((Y - 0.5) / 0.06),
+              np.tanh((0.4 - np.hypot(X - 1.5, Y - 0.5)) / 0.06), smooth / abs(smooth).max()]
+    return shapes if X.shape == smooth.shape else shapes[:4]
 
 
 def displacement_front(x, front, ratio):

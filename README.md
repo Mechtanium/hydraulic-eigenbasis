@@ -24,7 +24,7 @@ The tests run both notebooks and compare the results with the values of the pape
 python -m pytest
 ```
 
-A notebook takes one to two minutes on a laptop.
+A notebook takes one to four minutes on a laptop. The study of 80 random fields in the second notebook shares its work between up to six processes.
 
 ## Licence
 

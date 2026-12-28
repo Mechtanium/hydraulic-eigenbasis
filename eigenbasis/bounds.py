@@ -56,6 +56,25 @@ def box_ladder(rho, top):
     return lam[order], nz[order] > 0
 
 
+def chain(n, t=1.0):
+    """Two-point flux matrix of ``n`` cells in a row with the transmissibilities ``t`` between them."""
+    step = np.diff(np.eye(n), axis=0)
+    return step.T * t @ step
+
+
+def depth_share(q2, dz, k, n=200):
+    r"""
+    Share of the squared norm of a plan mode of a layered box apart from its depth average.
+
+    The mode is the lowest one of the column problem of ``end_flux`` at the squared wavenumber
+    :math:`q^2`, here with ``n`` finite-volume cells per layer.
+    """
+    h, k = np.repeat(dz / n, n), np.repeat(k, n)
+    half = h / (2 * k)
+    Z = eigh(chain(h.size, 1 / (half[1:] + half[:-1])) + np.diag(q2 * k * h), np.diag(h), subset_by_index=[0, 0])[1][:, 0]
+    return 1 - (h @ Z) ** 2 / h.sum()
+
+
 def layered_radius(dz, k, width):
     r"""
     The squared radius :math:`r^2`, such that plan modes with :math:`n_x^2 + n_y^2 < r^2` precede the first depth mode.
@@ -69,10 +88,9 @@ def layered_radius(dz, k, width):
 
 def first_depth_mode(dz, k, width, n=10):
     """Number of the first depth mode of a two-point flux grid with ``n`` by ``n`` cells per layer."""
-    path = lambda m, t=1.0: np.diff(np.eye(m), axis=0).T * t @ np.diff(np.eye(m), axis=0)
     area, half = (width / n) ** 2, dz / (2 * k)
-    plan = np.kron(path(n), np.eye(n)) + np.kron(np.eye(n), path(n))
-    T = np.kron(np.diag(k * dz), plan) + np.kron(path(dz.size, area / (half[1:] + half[:-1])), np.eye(n * n))
+    plan = np.kron(chain(n), np.eye(n)) + np.kron(np.eye(n), chain(n))
+    T = np.kron(np.diag(k * dz), plan) + np.kron(chain(dz.size, area / (half[1:] + half[:-1])), np.eye(n * n))
     V = eigh(T, np.kron(np.diag(area * dz), np.eye(n * n)))[1].reshape(dz.size, n * n, -1)
     mean = np.average(V, axis=0, weights=dz)
     share = 1 - (mean**2).sum(0) * dz.sum() / np.einsum("i,ijm->m", dz, V**2)          # norm outside the column means

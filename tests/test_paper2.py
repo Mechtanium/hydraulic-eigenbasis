@@ -71,6 +71,9 @@ def test_fault_bound_3_3_table_2(nb, agrees):
         agrees(nb.sensitivity[name][:, 0], separation)
         agrees(nb.sensitivity[name][:, 1], ratio)
     agrees(nb.volume_ratios, "0.12 0.30 0.55 0.98")
+    assert max(nb.resistance_errors) < 0.0125                                       # printed as 1.2 per cent
+    agrees(100 * nb.excess_over_two_tank, "0.9 7")
+    agrees(100 * (1 / nb.sensitivity["permeability"][1, 1] - 1), "28")
 
 
 def test_plan_modes_3_4(nb, agrees):
@@ -78,6 +81,8 @@ def test_plan_modes_3_4(nb, agrees):
     agrees(nb.two_term, "7954")
     assert (nb.first_depth_thin, nb.first_depth_thick) == (7949, 13)
     assert (nb.layered_count, nb.homogenized_count) == (3343, 4181)
+    assert nb.anisotropic_counts == [814, 85]
+    agrees(100 * nb.depth_varying, "4")
     assert nb.grid_first_depth == 100                                               # 99 plan modes precede it
 
 
@@ -93,53 +98,79 @@ def test_mobility_front_3_5(nb, agrees):
     agrees(100 * nb.diagonal_ratio_mean, "95")
     agrees(nb.f_mean, "1.06")
     agrees(nb.relative_coupling_max[swing(0.3)], "0.215")
-    agrees(nb.relative_bound[swing(0.3)], "0.43")
-    assert np.all(nb.relative_coupling_max[1:] <= nb.relative_bound[1:])
-    agrees(nb.swings[nb.relative_bound >= 1 - 1e-6][0], "0.5")
+    agrees(nb.epsilon, " ".join(f"{a:.6f}" for a in nb.swings))                     # the bound (18) equals the swing
+    assert np.all(nb.relative_coupling_max[1:] <= nb.epsilon[1:]) and np.all(nb.share_weighted[1:] <= nb.epsilon[1:])
+    agrees(nb.near_diagonal_up_to, "0.14")
+    agrees(nb.refined_shares, "0.21 0.22 0.23 0.50 0.53 0.54")     # three meshes at a = 0.3 and 0.9
 
 
 def test_random_fields_3_5_table_3(nb, agrees):
     table = {                      # contrast median and maximum, weighted and shape-alone share, relative coupling
         "sigma = 1.6": ("1.4e3 4.2e3", "0.18 0.64", "0.26"),
         "sigma = 2.5": ("8.4e4 4.7e5", "0.13 0.76", "0.27"),
-        "sigma = 3.5": ("7.8e6 8.6e7", "0.085 0.83", "0.28"),
-        "layered and faulted": ("2.9e7 6.5e8", "0.11 0.70", "0.26"),
+        "sigma = 3.5": ("7.8e6 8.6e7", "0.085 0.82", "0.28"),
+        "layered and faulted": ("2.9e7 6.5e8", "0.093 0.70", "0.27"),
     }
-    assert set(nb.coupling_table) == set(table)
-    for name, (contrast, shares, coupling) in table.items():
-        row = nb.coupling_table[name]
-        assert len(row["contrast"]) == 20
-        agrees([np.median(row["contrast"]), max(row["contrast"])], contrast)
-        assert max(row["share_a0"]) < 1e-10
-        agrees([np.median(row["share_weighted"]), np.median(row["share_shape"])], shares)
-        agrees(max(row["relative_coupling"]), coupling)
-        assert max(row["relative_coupling"]) <= 0.43 and max(row["bound_ratio"]) <= 1
-        assert max(row["residual"]) < 3e-8 and max(row["orthogonality"]) < 1e-13
+    assert list(nb.SIGMA) == list(table) and len(nb.base["contrast"]) == 80
+    share, coupling, epsilon = nb.base["share"], nb.base["coupling"], nb.base["epsilon"]   # field, shape, swing (, basis)
+    for i, (contrast, shares, largest) in enumerate(table.values()):
+        family = slice(20 * i, 20 * i + 20)
+        agrees([np.median(nb.base["contrast"][family]), nb.base["contrast"][family].max()], contrast)
+        agrees(np.median(share[family, 0, 1], axis=0), shares)
+        agrees(coupling[family, 0, 1].max(), largest)
+        assert abs(np.median(nb.fine["share"][family, 0, 1, 0]) - np.median(share[family, 0, 1, 0])) < 0.005
+    assert share[:, :, 0, 0].max() < 1e-10 and nb.base["residual"].max() < 3e-8 and nb.base["orthogonality"].max() < 1e-13
+    agrees(abs(nb.fine["share"][:, 0, 1, 0] - share[:, 0, 1, 0]).max(), "0.08")
+    smaller = (share[..., 1:, 0] < share[..., 1:, 1]).sum(axis=0)                          # shape, swing
+    assert np.all(smaller[0] == 80) and np.all(smaller[:, 0] == 80)
+    agrees(smaller[1:, 1].min(), "76")
+    assert nb.base["remainder"].max() <= 1 + 1e-9                                          # bound (17)
+    ratios = [(part / epsilon[..., 1:]).max() for part in (share[..., 1:, 0], coupling[..., 1:])]    # bound (18)
+    assert max(ratios) <= 1
+    agrees(100 * np.array(ratios), "85 97")
 
 
 def test_reduced_models_3_5_table_4(nb, agrees):
-    table = {                      # weighted, cosine, POD from another scenario, POD from the test scenario
-        (0.3, 10): ("1.1e-2 2.4e-2 4.0e-2", 5.2e-6),
-        (0.3, 40): ("3.4e-3 6.3e-3 8.5e-3", 1.7e-9),
-        (0.3, 300): ("9.6e-4 4.1e-4 8.5e-3", 1.7e-9),
-        (0.9, 10): ("3.3e-2 1.4e-1 1.9e-1", 6.2e-5),
-        (0.9, 40): ("2.1e-2 2.7e-2 4.1e-2", 7.6e-9),
-    }
-    for case, (printed, own_pod) in table.items():
-        late = nb.rom_errors[case][:, -1]
-        agrees(late[:3], printed)
-        assert own_pod / 5 < late[3] < 5 * own_pod                                  # sensitive to rounding
-    for a in (0.3, 0.9):
-        weighted, cosine = nb.rom_errors[a, 100][:2]
-        assert cosine[-1] < weighted[-1]
-        for n in (10, 40, 100, 300):
-            assert nb.rom_errors[a, n][1, 0] < nb.rom_errors[a, n][0, 0]            # early time, near the well
-    agrees(100 * nb.diagonal_only[[0, -1]], "2.9 24")
+    table = """
+        0.3  10  3.0  12   4.8  5.8  22   60 60
+        0.3  40  1.1  5.7  3.4  2.9  11   59 52
+        0.3 100  0.70 1.9  3.4  1.8  4.4  48 44
+        0.9  10  9.1  20   13   13   24   57 52
+        0.9  40  4.6  9.2  10   7.2  10   45 40
+        0.9 100  2.0  2.8  10   4.1  4.1  33 32
+        0.3  10  40   80   59   0.94 61   20 20
+        0.3  40  18   77   54   0.50 61   20 20
+        0.3 100  12   71   54   0.30 61   20 20
+        0.9  10  29   75   49   1.2  53   20 20
+        0.9  40  13   73   43   0.58 53   20 20
+        0.9 100  8.6  70   43   0.25 53   20 20""".split("\n")[1:]
+    assert len(nb.model_table) == len(table)
+    for row, printed in zip(nb.model_table, table):
+        agrees(row, printed)
+    wins, fine_wins = (nb.wins(study["errors"][:, 0]).sum(axis=0) for study in (nb.base, nb.fine))    # swing, N, time
+    agrees(wins[..., 2], "80 79 68 77 65 53")
+    agrees([80 - wins[..., 0].max(), 80 - wins[..., 0].min()], "49 57")                    # early time 0.01
+    assert abs(fine_wins - wins)[..., 2:].max() <= 3
+    agrees(20 - nb.wins(nb.base["errors"][:20, 0]).sum(axis=0)[:, 2, 2], "12 15")          # sigma = 1.6 with 100 modes
+    agrees(nb.wins(nb.base["errors"][:, 1:]).sum(axis=(0, 1))[:, 0, 2], "320 278", 3)      # four other wells
+    agrees([np.median(nb.base["tau"][:60]), np.median(nb.base["tau"][60:])], "0.29 66")
+    other = (nb.base["errors"][:, 0, :, :, 0, 2] < nb.base["pod_errors"][:, :, :, 0, 2]).sum(axis=0)
+    agrees([other.min(), other.max()], "59 80")
+    assert max(np.median(nb.base["pod_errors"][group, :, 0, 1, 2], axis=0).max() for group in (~nb.faulted, nb.faulted)) < 2.5e-4
+    assert nb.base["pod_vectors"].max() < 30
+    changes = 100 * nb.base["diagonal_only"][~nb.faulted]
+    agrees([*np.median(changes, axis=0)[[0, -1]], *changes.max(axis=0)[[0, -1]]], "1.3 12 4.3 52")
+    assert nb.reference_error < 1e-10
+
+
+def test_fault_with_pore_space_3_5(nb, agrees):
+    agrees(np.median(nb.fluid["trapped"]), "22")
+    assert 0.5e-4 < np.median(nb.fluid["share"][:, 0, 1, 0]) < 2e-4                        # printed as 1e-4
+    agrees(100 * np.median(nb.fluid["errors"][:, 0, 0, :2, :, 2], axis=0).T, "46 43 80 77")
 
 
 def test_discussion_3_6(nb, agrees):
-    agrees(100 * nb.node_share, "60")
-    agrees(100 * nb.element_share, "50")                                            # integral over the elements alone
+    agrees(100 * np.median(nb.base["tight"][~nb.faulted], axis=0), "71 9")
 
 
 def test_five_figures(nb):
